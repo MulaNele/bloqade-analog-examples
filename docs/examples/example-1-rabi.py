@@ -39,6 +39,12 @@
 # constant detuning and Rabi frequency. In practice, the Rabi frequency has to start
 # and end at 0.0, so we will use a piecewise linear function to ramp up and down the
 # Rabi frequency.
+#
+# Physically, the Rabi amplitude controls how quickly population is driven between the
+# ground state and the Rydberg state. With zero detuning, the population should
+# oscillate mostly because of this drive amplitude. The short ramps are included to
+# satisfy hardware waveform constraints while preserving a long flat-top section where
+# the oscillation is easiest to interpret.
 # %%
 import os
 
@@ -84,11 +90,57 @@ rabi_oscillations_program = (
 # which is the time that the Rabi amplitude stays at the value of `rabi_ampl`.
 
 # %%
+ramp_time = 0.06
+rabi_ampl = 15
+detuning_value = 0.0
 run_times = np.linspace(0, 3, 101)
 
 rabi_oscillation_job = rabi_oscillations_program.assign(
-    ramp_time=0.06, rabi_ampl=15, detuning_value=0.0
+    ramp_time=ramp_time, rabi_ampl=rabi_ampl, detuning_value=detuning_value
 ).batch_assign(run_time=run_times)
+
+# %% [markdown]
+# Before submitting jobs, it is useful to visualize the waveform for one member of the
+# sweep. The example below uses the longest flat-top time. The Rabi amplitude ramps up,
+# holds constant while the atom is driven, and then ramps back to zero. The detuning is
+# fixed at resonance, so the Rydberg population oscillations in the result plot mostly
+# reflect the duration of the flat-top drive.
+
+# %%
+example_run_time = run_times[-1]
+pulse_times = np.array(
+    [0, ramp_time, ramp_time + example_run_time, 2 * ramp_time + example_run_time]
+)
+pulse_amplitudes = np.array([0, rabi_ampl, rabi_ampl, 0])
+detuning_values = np.full_like(pulse_times, detuning_value, dtype=float)
+
+fig, ax = plt.subplots(figsize=(8, 3.5))
+ax.plot(
+    pulse_times,
+    pulse_amplitudes,
+    color="#C8447C",
+    linewidth=2,
+    label="Rabi amplitude",
+)
+ax.plot(
+    pulse_times,
+    detuning_values,
+    color="#878787",
+    linestyle="--",
+    label="Detuning",
+)
+ax.axvspan(
+    ramp_time,
+    ramp_time + example_run_time,
+    color="#E9E1FF",
+    alpha=0.45,
+    label="Flat-top drive",
+)
+ax.set_xlabel("Time ($\mu s$)")
+ax.set_ylabel("Angular frequency (rad/$\mu s$)")
+ax.set_title("Single-qubit Rabi pulse schedule")
+ax.legend()
+plt.show()
 
 # %% [markdown]
 # ## Run Emulator and Hardware
@@ -154,8 +206,13 @@ if not os.path.isfile(hardware_filename):
 # method of the `Report` object, which returns a list of numpy arrays containing
 # the measurement outcomes for each shot. We can then use the `mean` method of
 # the numpy array to get the probability of being in the Rydberg state for each
-# shot. We can then plot the results as a function of time. the time value can be
+# shot. We can then plot the results as a function of time. The time value can be
 # obtained from the `run_time` parameter of the `Report` object as a list.
+#
+# Peaks in this plot occur when the flat-top drive duration places the atom mostly in
+# the Rydberg state. Valleys occur when the drive has rotated the state back toward the
+# ground state. The hardware curve is plotted against the same emulator diagnostic so
+# that contrast loss and phase shifts are visible at a glance.
 #
 # before that we need to load the results from our previously saved files using
 # the `load` function from bloqade.analog:
@@ -170,15 +227,17 @@ hardware_batch = load(hardware_filename)
 hardware_report = hardware_batch.report()
 emulator_report = emu_batch.report()
 
-times = emulator_report.list_param("run_time")
-density = [1 - ele.mean() for ele in emulator_report.bitstrings()]
-plt.plot(times, density, color="#878787", marker=".", label="Emulator")
+emu_times = np.array(emulator_report.list_param("run_time"), dtype=float)
+emu_density = [1 - ele.mean() for ele in emulator_report.bitstrings()]
 
-times = hardware_report.list_param("run_time")
-density = [1 - ele.mean() for ele in hardware_report.bitstrings()]
-plt.plot(times, density, color="#6437FF", linewidth=4, label="QPU")
+hardware_times = np.array(hardware_report.list_param("run_time"), dtype=float)
+hardware_density = [1 - ele.mean() for ele in hardware_report.bitstrings()]
 
-plt.xlabel("Time ($\mu s$)")
-plt.ylabel("Rydberg population")
-plt.legend()
+fig, ax = plt.subplots(figsize=(8, 4))
+ax.plot(emu_times, emu_density, color="#878787", marker=".", label="Emulator")
+ax.plot(hardware_times, hardware_density, color="#6437FF", linewidth=4, label="QPU")
+ax.set_xlabel("Flat-top drive time ($\mu s$)")
+ax.set_ylabel("Rydberg population")
+ax.set_title("Single-qubit Rabi oscillations")
+ax.legend()
 plt.show()
